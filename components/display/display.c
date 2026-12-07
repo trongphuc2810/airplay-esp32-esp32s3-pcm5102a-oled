@@ -321,6 +321,19 @@ static void send_dirty_rows(void) {
   s_shadow_valid = true;
 }
 
+static void clock_shift(int *dx, int *dy) {
+  // Burn-in protection: nudge the clock every 5 minutes through a small
+  // cycle of offsets so no pixel stays lit for long.
+  static const int pat[6][2] = {{0, 0},  {2, 0},  {-2, 0},
+                                {0, 1},  {2, 1},  {-2, 1}};
+  time_t t = time(NULL);
+  struct tm tv;
+  localtime_r(&t, &tv);
+  int idx = ((tv.tm_hour * 60 + tv.tm_min) / 5) % 6;
+  *dx = pat[idx][0];
+  *dy = pat[idx][1];
+}
+
 static bool draw_clock(void) {
   time_t tnow = time(NULL);
   struct tm tv;
@@ -328,12 +341,14 @@ static bool draw_clock(void) {
   if (tv.tm_year + 1900 < 2024) {
     return false; // not synced yet
   }
+  int dx, dy;
+  clock_shift(&dx, &dy);
   int disp_w = u8g2_GetDisplayWidth(&s_u8g2);
   char hhmm[16];
   snprintf(hhmm, sizeof(hhmm), "%02d:%02d", tv.tm_hour, tv.tm_min);
   u8g2_SetFont(&s_u8g2, u8g2_font_logisoso22_tf);
   int w = u8g2_GetStrWidth(&s_u8g2, hhmm);
-  u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2, 22, hhmm);
+  u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2 + dx, 22 + dy, hhmm);
   static const char *kDow[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
   const char *dow = kDow[(tv.tm_wday >= 0 && tv.tm_wday <= 6) ? tv.tm_wday : 0];
   char dd[16];
@@ -343,8 +358,8 @@ static bool draw_clock(void) {
   int w2 = u8g2_GetStrWidth(&s_u8g2, dd);
   int sp = 4;
   int x = (disp_w - (w1 + sp + w2)) / 2;
-  u8g2_DrawStr(&s_u8g2, x, 31, dow);
-  u8g2_DrawStr(&s_u8g2, x + w1 + sp, 31, dd);
+  u8g2_DrawStr(&s_u8g2, x + dx, 30 + dy, dow);
+  u8g2_DrawStr(&s_u8g2, x + w1 + sp + dx, 30 + dy, dd);
   return true;
 }
 
