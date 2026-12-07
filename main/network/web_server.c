@@ -1565,6 +1565,10 @@ static esp_err_t status_handler(httpd_req_t *req) {
   cJSON_AddNumberToObject(json, "volume_min", VOLUME_UI_MIN_DB);
   cJSON_AddNumberToObject(json, "volume_max", VOLUME_UI_MAX_DB);
   cJSON_AddBoolToObject(json, "muted", playback_control_is_muted());
+  // Output underrun episodes since boot — first thing to check when audio
+  // crackles: a rising count means the pipeline is starving, not the DAC.
+  cJSON_AddNumberToObject(json, "underruns",
+                          (double)audio_output_get_underruns());
 
   cJSON *restart = cJSON_AddArrayToObject(json, "restart");
   if (s_boot_name[0] && strcmp(name, s_boot_name) != 0) {
