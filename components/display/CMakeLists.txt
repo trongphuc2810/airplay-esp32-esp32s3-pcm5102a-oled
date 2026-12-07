@@ -1,40 +1,23 @@
-# Display component
-# Supports:
-#   - OLED displays (SSD1306, SH1106, SSD1309, SH1107) via u8g2
-#   - ST7789 TFT via esp_lcd + LVGL 9 (esp_lvgl_port)
+# Display component — OLED (u8g2) only in this fork.
 #
-# When disabled, only the stub is compiled.
-
-set(ldfragments "")
-if(CONFIG_DISPLAY_DRIVER_ST7789)
-    list(APPEND ldfragments "lvgl_mem.lf")
-endif()
+# The upstream ST7789 / LVGL driver and its heavy managed dependencies were
+# removed for this ESP32-S3 N16R8 + SSD1306 build: LVGL was being compiled on
+# every esp32s3 build even though the OLED profile never links it. Dropping it
+# keeps the build lean and avoids extra flash/RAM pressure on an audio device.
+# Use the upstream project if you need a TFT/LVGL board profile.
 
 idf_component_register(
     SRCS "display_stub.c"
     INCLUDE_DIRS "include"
-    LDFRAGMENTS ${ldfragments}
 )
 
 if(CONFIG_DISPLAY_ENABLED)
-    if(CONFIG_DISPLAY_DRIVER_ST7789)
-        target_sources(${COMPONENT_LIB} PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/display_st7789.c")
-        target_link_libraries(${COMPONENT_LIB} PRIVATE
-            idf::esp_lcd
-            idf::esp_driver_gpio
-            idf::esp_driver_spi
-            idf::esp_timer
-            idf::espressif__esp_lvgl_port
-            idf::spiffs_storage)
-    else()
-        target_sources(${COMPONENT_LIB} PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/display.c")
-        target_link_libraries(${COMPONENT_LIB} PRIVATE
-            idf::u8g2
-            idf::u8g2-hal-esp-idf
-            idf::esp_timer)
-    endif()
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/display.c")
+    target_link_libraries(${COMPONENT_LIB} PRIVATE
+        idf::u8g2
+        idf::u8g2-hal-esp-idf
+        idf::esp_timer)
 
     target_include_directories(${COMPONENT_LIB} PRIVATE
         "${PROJECT_DIR}/main/rtsp"

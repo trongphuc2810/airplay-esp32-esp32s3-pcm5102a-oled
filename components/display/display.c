@@ -106,7 +106,7 @@ typedef struct {
 #define SCROLL_PX_PER_SEC  25  // 25 px/s: 2 px per frame at 80 ms -> smooth
 #define SCROLL_GAP_PX      30  // pixel gap before text wraps
 #define SCROLL_PAUSE_TICKS 3   // pause before scrolling restarts
-#define SCROLL_INTERVAL_MS 80  // render interval during active scroll (2 px/frame)
+#define SCROLL_INTERVAL_MS 120 // 2 px/frame — slower repaint keeps I2C off the audio core
 #define PAUSE_INDICATOR_W  14  // reserved width for "||" + gap
 
 #if defined(CONFIG_DISPLAY_HEIGHT_32)
@@ -666,7 +666,7 @@ static void display_task(void *pvParameters) {
     // Transient overlay (volume / codec / wifi): refresh quickly and let
     // display_render() fall back to the normal state once it expires.
     if (s_overlay.kind != 0) {
-      vTaskDelay(pdMS_TO_TICKS(100));
+      vTaskDelay(pdMS_TO_TICKS(200));
       last_wake = xTaskGetTickCount();
       display_render();
       continue;

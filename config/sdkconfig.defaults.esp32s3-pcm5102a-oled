@@ -37,3 +37,9 @@ CONFIG_BT_ENABLED=n
 CONFIG_LWIP_SNTP_MAX_SERVERS=2
 CONFIG_LWIP_SNTP_STARTUP_DELAY=n
 CONFIG_LWIP_SNTP_UPDATE_DELAY=3600000
+
+# Lean, OLED-only profile: no TFT/LVGL driver, no Sendspin receiver.
+# Sendspin would otherwise allocate ~96 KB of PSRAM (3 x 32 KB) at boot and
+# link a second streaming stack that this AirPlay-only device never uses.
+CONFIG_DISPLAY_DRIVER_ST7789=n
+CONFIG_SENDSPIN_ENABLE=n

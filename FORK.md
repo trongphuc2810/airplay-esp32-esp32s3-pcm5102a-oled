@@ -80,8 +80,19 @@ Licensed under **GPL-3.0-or-later**, same as upstream (see `LICENSE`,
    `main/rtsp/rtsp_handlers.c` (codec overlay). `display_st7789.c` gets no-op
    stubs so TFT builds still link.
 
-Everything else (AirPlay 2, web UI, OTA, EQ, Sendspin, …) is upstream code,
-unchanged.
+8. **Lean OLED-only profile**: the ST7789/LVGL display driver and the
+   `esp_lvgl_port`/`lvgl` managed dependencies are removed (LVGL was being
+   compiled on every ESP32-S3 build even though this profile never links it),
+   and **Sendspin is disabled** (`CONFIG_SENDSPIN_ENABLE=n`) so it no longer
+   allocates ~96 KB of PSRAM at boot. Use upstream if you need a TFT board or
+   Sendspin.
+
+9. **Audio audit fixes**: resampler output buffer sized for the largest
+   upsample ratio (48/96/192 kHz), and display overlays are published
+   atomically. Repaint cadence slowed (scroll 120 ms, overlay 200 ms) so the
+   I2C traffic stays off the audio cores on long titles.
+
+Everything else (AirPlay 2, web UI, OTA, EQ, …) is upstream code, unchanged.
 
 ---
 
