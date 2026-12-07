@@ -4,6 +4,8 @@
 #pragma once
 
 #include "sdkconfig.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 /**
  * OLED display module - Shows track metadata, playback position &
@@ -27,10 +29,24 @@
  */
 void display_init(void *bus);
 
+/* Transient overlays (ignored on builds without an OLED driver). */
+void display_show_volume(int percent);
+void display_show_codec(const char *codec, uint32_t sample_rate);
+void display_show_wifi(bool connected, const char *ip);
+
 #else
 
 static inline void display_init(void *bus) {
   (void)bus;
+}
+static inline void display_show_volume(int percent) { (void)percent; }
+static inline void display_show_codec(const char *codec, uint32_t rate) {
+  (void)codec;
+  (void)rate;
+}
+static inline void display_show_wifi(bool connected, const char *ip) {
+  (void)connected;
+  (void)ip;
 }
 
 #endif

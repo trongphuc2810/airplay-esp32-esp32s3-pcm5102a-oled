@@ -23,6 +23,17 @@
  */
 
 #include "display.h"
+
+/* Overlay API is OLED-only; no-ops for the TFT driver so main links cleanly. */
+void display_show_volume(int percent) { (void)percent; }
+void display_show_codec(const char *codec, uint32_t sample_rate) {
+  (void)codec;
+  (void)sample_rate;
+}
+void display_show_wifi(bool connected, const char *ip) {
+  (void)connected;
+  (void)ip;
+}
 #include "audio_output.h"
 #include "board_common.h"
 #include "playback_control.h"

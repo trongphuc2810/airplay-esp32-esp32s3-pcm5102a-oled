@@ -1,3 +1,7 @@
+> **Fork notice:** This is a personal fork for **ESP32-S3 N16R8 + PCM5102A + SSD1306 0.91" 128×32**.
+> See **[FORK.md](FORK.md)** for hardware wiring, build config and the list of changes vs upstream.
+> Upstream project: [rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32) (GPL-3.0-or-later) — all credit to its authors.
+
 <div align="center">
 
 <img src="docs/assets/logo_airplay_esp32.png" alt="AirPlay ESP32" width="400">

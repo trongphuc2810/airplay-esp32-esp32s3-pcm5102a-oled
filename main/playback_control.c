@@ -23,6 +23,7 @@
 #include "dac.h"
 #include "dacp_client.h"
 #include "playback_events.h"
+#include "display.h"
 #include "rtsp_server.h"
 #include "settings.h"
 
@@ -118,6 +119,8 @@ static void apply_level(float db) {
   } else {
     settings_set_volume(db);
   }
+  // Mirror the change on the OLED (transient volume overlay).
+  display_show_volume((int)db_to_dacp_percent(db));
 }
 
 // A level set on this device (buttons, web UI). An AirPlay session has to hear

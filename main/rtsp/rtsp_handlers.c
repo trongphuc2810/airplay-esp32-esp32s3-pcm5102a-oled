@@ -22,6 +22,7 @@
 #include "audio_output.h"
 #include "audio_receiver.h"
 #include "audio_stream.h"
+#include "display.h"
 #ifdef CONFIG_BT_A2DP_ENABLE
 #include "a2dp_sink.h"
 #include "dac.h"
@@ -61,6 +62,7 @@ static void configure_codec(audio_format_t *fmt, const char *name, int64_t sr,
   fmt->sample_size = 16;
   fmt->num_channels = 2;
   fmt->sample_rate_config = (uint32_t)sr;
+  display_show_codec(name, (uint32_t)sr);
 }
 
 // Codec registry - add new codecs here

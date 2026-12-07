@@ -14,6 +14,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include <stdlib.h>
 
 static const char *TAG = "display";
 
@@ -46,6 +48,47 @@ static struct {
   int64_t standby_since_us; // esp_timer_get_time() when STANDBY was entered
 } s_display;
 
+// Transient overlay drawn on top of the current state for a few seconds.
+// kind: 0 = none, 1 = volume, 2 = codec, 3 = wifi
+static struct {
+  int kind;
+  int64_t until_us;
+  int vol_pct;
+  uint32_t codec_rate;
+  char codec[24];
+  bool wifi_ok;
+  char ip[20];
+} s_overlay;
+static bool s_ready = false;
+
+void display_show_volume(int percent) {
+  if (!s_ready)
+    return;
+  s_overlay.kind = 1;
+  s_overlay.vol_pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+  s_overlay.until_us = esp_timer_get_time() + 2000000; // 2 s
+}
+
+void display_show_codec(const char *codec, uint32_t sample_rate) {
+  if (!s_ready)
+    return;
+  s_overlay.kind = 2;
+  snprintf(s_overlay.codec, sizeof(s_overlay.codec), "%s",
+           (codec && codec[0]) ? codec : "AirPlay");
+  s_overlay.codec_rate = sample_rate;
+  s_overlay.until_us = esp_timer_get_time() + 3000000; // 3 s
+}
+
+void display_show_wifi(bool connected, const char *ip) {
+  if (!s_ready)
+    return;
+  s_overlay.kind = 3;
+  s_overlay.wifi_ok = connected;
+  snprintf(s_overlay.ip, sizeof(s_overlay.ip), "%s",
+           (connected && ip) ? ip : "");
+  s_overlay.until_us = esp_timer_get_time() + (connected ? 5000000 : 8000000);
+}
+
 // Consistent copy of s_display taken once per frame, so widths measured for a
 // string always match the string that then gets drawn.
 typedef struct {
@@ -59,10 +102,10 @@ typedef struct {
 
 // Scroll configuration. The interval is picked so the step lands on a whole
 // pixel; a fractional step quantises and reads as jitter.
-#define SCROLL_PX_PER_SEC  25  // 3 px per frame at the interval below
+#define SCROLL_PX_PER_SEC  25  // 25 px/s: 2 px per frame at 80 ms -> smooth
 #define SCROLL_GAP_PX      30  // pixel gap before text wraps
 #define SCROLL_PAUSE_TICKS 3   // pause before scrolling restarts
-#define SCROLL_INTERVAL_MS 120 // render interval during active scroll
+#define SCROLL_INTERVAL_MS 80  // render interval during active scroll (2 px/frame)
 #define PAUSE_INDICATOR_W  14  // reserved width for "||" + gap
 
 #if defined(CONFIG_DISPLAY_HEIGHT_32)
@@ -88,8 +131,8 @@ static void scroll_tick(void) {
   const int64_t interval_us = (int64_t)SCROLL_INTERVAL_MS * 1000;
   int64_t dt = (last_us == 0) ? interval_us : (now - last_us);
   last_us = now;
-  if (dt > 4 * interval_us) {
-    dt = 4 * interval_us; // resuming, not catching up
+  if (dt > interval_us) {
+    dt = interval_us; // never step more than one frame: no start-of-scroll jump
   }
   carry_subpx += (int)((dt * SCROLL_PX_PER_SEC * 256) / 1000000);
   s_scroll.step = carry_subpx / 256;
@@ -144,9 +187,8 @@ static void draw_scrolling_line(u8g2_t *u8g2, int idx, int y, const char *str,
   int loop_w = text_w + SCROLL_GAP_PX;
 
   s_scroll.active = true;
-  int ascent = u8g2_GetAscent(u8g2);
-  int descent = u8g2_GetDescent(u8g2);
-  u8g2_SetClipWindow(u8g2, 0, y - ascent, max_w, y - descent + 1);
+  // Clip full display height so Vietnamese diacritics above ascent are not cut.
+  u8g2_SetClipWindow(u8g2, 0, 0, max_w, u8g2_GetDisplayHeight(u8g2));
 
   int off = s_scroll.offset[idx];
 
@@ -279,6 +321,96 @@ static void send_dirty_rows(void) {
   s_shadow_valid = true;
 }
 
+static bool draw_clock(void) {
+  time_t tnow = time(NULL);
+  struct tm tv;
+  localtime_r(&tnow, &tv);
+  if (tv.tm_year + 1900 < 2024) {
+    return false; // not synced yet
+  }
+  int disp_w = u8g2_GetDisplayWidth(&s_u8g2);
+  char hhmm[16];
+  snprintf(hhmm, sizeof(hhmm), "%02d:%02d", tv.tm_hour, tv.tm_min);
+  u8g2_SetFont(&s_u8g2, u8g2_font_logisoso22_tf);
+  int w = u8g2_GetStrWidth(&s_u8g2, hhmm);
+  u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2, 22, hhmm);
+  static const char *kDow[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
+  const char *dow = kDow[(tv.tm_wday >= 0 && tv.tm_wday <= 6) ? tv.tm_wday : 0];
+  char dd[16];
+  snprintf(dd, sizeof(dd), "%02d/%02d", tv.tm_mday, tv.tm_mon + 1);
+  u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
+  int w1 = u8g2_GetStrWidth(&s_u8g2, dow);
+  int w2 = u8g2_GetStrWidth(&s_u8g2, dd);
+  int sp = 4;
+  int x = (disp_w - (w1 + sp + w2)) / 2;
+  u8g2_DrawStr(&s_u8g2, x, 31, dow);
+  u8g2_DrawStr(&s_u8g2, x + w1 + sp, 31, dd);
+  return true;
+}
+
+static void draw_overlay(void) {
+  int disp_h = u8g2_GetDisplayHeight(&s_u8g2);
+  int disp_w = u8g2_GetDisplayWidth(&s_u8g2);
+
+  if (s_overlay.kind == 1) { // volume
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
+    u8g2_DrawStr(&s_u8g2, 2, 8, "VOL");
+    char v[8];
+    snprintf(v, sizeof(v), "%d%%", s_overlay.vol_pct);
+    u8g2_SetFont(&s_u8g2, u8g2_font_logisoso20_tf);
+    int w = u8g2_GetStrWidth(&s_u8g2, v);
+    u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2, 21, v);
+    int y = disp_h - 4;
+    u8g2_DrawFrame(&s_u8g2, 4, y, disp_w - 8, 3);
+    int fill = (disp_w - 10) * s_overlay.vol_pct / 100;
+    if (fill > 0)
+      u8g2_DrawBox(&s_u8g2, 5, y + 1, fill, 1);
+    return;
+  }
+
+  if (s_overlay.kind == 2) { // codec
+    char buf[40];
+    if (s_overlay.codec_rate)
+      snprintf(buf, sizeof(buf), "%s %u.%uk", s_overlay.codec,
+               (unsigned)(s_overlay.codec_rate / 1000),
+               (unsigned)((s_overlay.codec_rate % 1000) / 100));
+    else
+      snprintf(buf, sizeof(buf), "%s", s_overlay.codec);
+    u8g2_SetFont(&s_u8g2, u8g2_font_6x13_tf);
+    int w = u8g2_GetStrWidth(&s_u8g2, buf);
+    u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2, 13, buf);
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
+    const char *sub = "AirPlay stream";
+    int w2 = u8g2_GetStrWidth(&s_u8g2, sub);
+    u8g2_DrawStr(&s_u8g2, (disp_w - w2) / 2, 28, sub);
+    return;
+  }
+
+  if (s_overlay.kind == 3) { // wifi
+    if (s_overlay.wifi_ok) {
+      u8g2_SetFont(&s_u8g2, u8g2_font_7x14_tf);
+      u8g2_DrawStr(&s_u8g2, 2, 12, "WiFi OK");
+      int bx = disp_w - 4;
+      for (int i = 0; i < 4; i++) {
+        int bh = 3 + i * 2;
+        int x = bx - (3 - i) * 5;
+        u8g2_DrawBox(&s_u8g2, x, 12 - bh, 3, bh);
+      }
+      u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
+      u8g2_DrawStr(&s_u8g2, 2, 30, s_overlay.ip);
+    } else {
+      u8g2_SetFont(&s_u8g2, u8g2_font_unifont_t_vietnamese2);
+      const char *l1 = "Mất WiFi!";
+      int w = u8g2_GetUTF8Width(&s_u8g2, l1);
+      u8g2_DrawUTF8(&s_u8g2, (disp_w - w) / 2, 14, l1);
+      const char *l2 = "kết nối lại...";
+      int w2 = u8g2_GetUTF8Width(&s_u8g2, l2);
+      u8g2_DrawUTF8(&s_u8g2, (disp_w - w2) / 2, 30, l2);
+    }
+    return;
+  }
+}
+
 static void display_render(void) {
   display_snapshot_t snap;
 
@@ -295,22 +427,32 @@ static void display_render(void) {
   s_scroll.active = false;
   scroll_tick();
 
+  if (s_overlay.kind != 0 && esp_timer_get_time() < s_overlay.until_us) {
+    draw_overlay();
+    send_dirty_rows();
+    return;
+  }
+  if (s_overlay.kind != 0) {
+    s_overlay.kind = 0; // expired -> fall back to normal state
+  }
+
   switch (snap.state) {
   case DISPLAY_STATE_STANDBY:
-    u8g2_SetFont(&s_u8g2, u8g2_font_7x14_tf);
-#if defined(CONFIG_DISPLAY_HEIGHT_32)
-    u8g2_DrawUTF8(&s_u8g2, 0, 20, "AirPlay Ready");
-#else
-    u8g2_DrawUTF8(&s_u8g2, 0, 32, "AirPlay Ready");
-#endif
-    break;
-
   case DISPLAY_STATE_CONNECTED:
-    u8g2_SetFont(&s_u8g2, u8g2_font_7x14_tf);
 #if defined(CONFIG_DISPLAY_HEIGHT_32)
-    u8g2_DrawUTF8(&s_u8g2, 0, 20, "Connected");
+    if (!draw_clock()) {
+      u8g2_SetFont(&s_u8g2, u8g2_font_7x14_tf);
+      const char *l = (snap.state == DISPLAY_STATE_CONNECTED) ? "Connected"
+                                                              : "AirPlay Ready";
+      int disp_w = u8g2_GetDisplayWidth(&s_u8g2);
+      int w = u8g2_GetStrWidth(&s_u8g2, l);
+      u8g2_DrawStr(&s_u8g2, (disp_w - w) / 2, 20, l);
+    }
 #else
-    u8g2_DrawUTF8(&s_u8g2, 0, 32, "Connected");
+    u8g2_SetFont(&s_u8g2, u8g2_font_7x14_tf);
+    u8g2_DrawUTF8(&s_u8g2, 0, 32,
+                  snap.state == DISPLAY_STATE_CONNECTED ? "Connected"
+                                                        : "AirPlay Ready");
 #endif
     break;
 
@@ -321,6 +463,11 @@ static void display_render(void) {
     int top_max_w = paused ? disp_w - PAUSE_INDICATOR_W : disp_w;
 
 #if defined(CONFIG_DISPLAY_HEIGHT_32)
+    if (snap.title[0] == '\0') { // paired but no track yet -> show clock
+      if (draw_clock()) {
+        break;
+      }
+    }
     // Compact 2-line layout: "Title - Artist" (scrolling) + progress bar
     char line[METADATA_STRING_MAX * 2 + 4];
     const char *title = snap.title[0] ? snap.title : "---";
@@ -331,12 +478,29 @@ static void display_render(void) {
       snprintf(line, sizeof(line), "%s", title);
     }
 
-    u8g2_SetFont(&s_u8g2, u8g2_font_6x13_tf);
-    draw_scrolling_line(&s_u8g2, 0, 13, line, top_max_w);
+    // Metric-based vertical layout (no clipping, no jump):
+    // stack = text line + gap + progress line, centred on the panel.
+    int disp_h = u8g2_GetDisplayHeight(&s_u8g2);
+    u8g2_SetFont(&s_u8g2, u8g2_font_unifont_t_vietnamese2);
+    int asc1 = u8g2_GetAscent(&s_u8g2);
+    int desc1 = u8g2_GetDescent(&s_u8g2); /* negative */
+    int text_h = asc1 - desc1;
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
+    int asc2 = u8g2_GetAscent(&s_u8g2);
+    int desc2 = u8g2_GetDescent(&s_u8g2);
+    int prog_h = asc2 - desc2;
+    int gap = 2;
+    int total_h = text_h + gap + prog_h;
+    int top = (disp_h - total_h) / 2;
+    if (top < 0) top = 0;
+
+    u8g2_SetFont(&s_u8g2, u8g2_font_unifont_t_vietnamese2);
+    draw_scrolling_line(&s_u8g2, 0, top + asc1, line, top_max_w);
 
     // Line 2: Progress bar
     u8g2_SetFont(&s_u8g2, u8g2_font_5x8_tf);
-    draw_progress(&s_u8g2, 30, snap.position_secs, snap.duration_secs);
+    draw_progress(&s_u8g2, top + text_h + gap + asc2, snap.position_secs,
+                  snap.duration_secs);
 #else
     // Full 4-line layout for 128x64 displays
     // Line 1: Title (larger font, clipped for pause indicator)
@@ -479,12 +643,22 @@ static void display_task(void *pvParameters) {
       (int64_t)CONFIG_DISPLAY_BLANK_TIMEOUT_MS * 1000;
   TickType_t last_wake = xTaskGetTickCount();
   bool blanked = false;
+  int last_min = -1;
 
   // Initial render
   display_render();
 
   while (1) {
     bool is_playing = (s_display.state == DISPLAY_STATE_PLAYING);
+
+    // Transient overlay (volume / codec / wifi): refresh quickly and let
+    // display_render() fall back to the normal state once it expires.
+    if (s_overlay.kind != 0) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      last_wake = xTaskGetTickCount();
+      display_render();
+      continue;
+    }
 
     // Any state other than idle standby means the panel must be showing
     // something, regardless of which branch below ends up rendering it.
@@ -526,6 +700,16 @@ static void display_task(void *pvParameters) {
                    blank_timeout_us) {
       u8g2_SetPowerSave(&s_u8g2, 1);
       blanked = true;
+    } else if (!blanked && (s_display.state == DISPLAY_STATE_STANDBY ||
+                            s_display.state == DISPLAY_STATE_CONNECTED)) {
+      // Live clock: repaint when the minute changes.
+      time_t tn = time(NULL);
+      struct tm tx;
+      localtime_r(&tn, &tx);
+      if (tx.tm_min != last_min) {
+        last_min = tx.tm_min;
+        display_render();
+      }
     }
   }
 }
@@ -535,6 +719,7 @@ static void display_task(void *pvParameters) {
 // ============================================================================
 
 void display_init(void *bus) {
+  s_overlay.kind = 0; // don't flash a boot-time volume overlay
 #if defined(CONFIG_DISPLAY_BUS_SPI)
   ESP_LOGI(
       TAG, "Initializing OLED display (SPI: CLK=%d MOSI=%d CS=%d DC=%d RST=%d)",
@@ -584,12 +769,29 @@ void display_init(void *bus) {
            CONFIG_DISPLAY_I2C_SDA, CONFIG_DISPLAY_I2C_SCL,
            CONFIG_DISPLAY_I2C_ADDR);
 
-  // Bus must be supplied by the board; display cannot init without one.
+  // The generic board passes no bus, so create one from CONFIG_DISPLAY_I2C_*.
+  // Without this the OLED stays dark on boards whose board.c has no I2C.
+  i2c_master_bus_handle_t owned_bus = NULL;
   if (bus == NULL) {
-    ESP_LOGW(TAG, "No I2C bus supplied — display disabled");
-    return;
+    i2c_master_bus_config_t bus_config = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = CONFIG_DISPLAY_I2C_SDA,
+        .scl_io_num = CONFIG_DISPLAY_I2C_SCL,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    esp_err_t err = i2c_new_master_bus(&bus_config, &owned_bus);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to create display I2C bus: %s",
+               esp_err_to_name(err));
+      return;
+    }
+    ESP_LOGI(TAG, "Display I2C bus created (SDA=%d SCL=%d)",
+             CONFIG_DISPLAY_I2C_SDA, CONFIG_DISPLAY_I2C_SCL);
   }
-  i2c_master_bus_handle_t i2c_bus = (i2c_master_bus_handle_t)bus;
+  i2c_master_bus_handle_t i2c_bus =
+      (bus != NULL) ? (i2c_master_bus_handle_t)bus : owned_bus;
 
   // Probe for the display before attempting init. OLED controllers can take
   // up to 100ms to boot after power-on, so retry a few times with delays.
@@ -682,6 +884,7 @@ void display_init(void *bus) {
   // Start display refresh task. Left unpinned: SendBuffer blocks eight times a
   // frame, and the audio core wakes every 5.8 ms, so affinity there is costly.
   xTaskCreate(display_task, "display", 4096, NULL, 3, NULL);
+  s_ready = true;
 
   ESP_LOGI(TAG, "OLED display initialized");
 }

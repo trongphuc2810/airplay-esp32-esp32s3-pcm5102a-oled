@@ -17,6 +17,9 @@
 
 #include "wifi.h"
 #include "settings.h"
+#include "display.h"
+#include <time.h>
+#include "esp_sntp.h"
 
 static const char *TAG = "wifi";
 
@@ -93,6 +96,25 @@ static void enable_ap_mode(void) {
   }
 }
 
+static bool s_sntp_started = false;
+static void sntp_sync_cb(struct timeval *tv) {
+  ESP_LOGI(TAG, "SNTP synced: %lld", (long long)tv->tv_sec);
+}
+static void sntp_start_once(void) {
+  if (s_sntp_started) {
+    return;
+  }
+  s_sntp_started = true;
+  setenv("TZ", "ICT-7", 1);
+  tzset();
+  esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+  esp_sntp_setservername(0, "pool.ntp.org");
+  esp_sntp_setservername(1, "time.google.com");
+  esp_sntp_set_time_sync_notification_cb(sntp_sync_cb);
+  esp_sntp_init();
+  ESP_LOGI(TAG, "SNTP started");
+}
+
 static void event_handler(void *arg, esp_event_base_t event_base,
                           int32_t event_id, void *event_data) {
   if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
@@ -105,6 +127,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     wifi_event_sta_disconnected_t *disconnected =
         (wifi_event_sta_disconnected_t *)event_data;
     ESP_LOGI(TAG, "Disconnected from AP, reason: %d", disconnected->reason);
+    display_show_wifi(false, NULL);
 
     s_retry_num++;
 
@@ -131,6 +154,11 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     s_retry_num = 0;
     s_sta_connected = true;
     xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+
+    char ipbuf[16];
+    snprintf(ipbuf, sizeof(ipbuf), IPSTR, IP2STR(&event->ip_info.ip));
+    display_show_wifi(true, ipbuf);
+    sntp_start_once();
 
     // Disable AP mode when STA connects
     wifi_mode_t mode;
