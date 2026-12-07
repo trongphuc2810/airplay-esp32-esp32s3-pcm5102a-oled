@@ -65,29 +65,29 @@ static bool s_ready = false;
 void display_show_volume(int percent) {
   if (!s_ready)
     return;
-  s_overlay.kind = 1;
   s_overlay.vol_pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
   s_overlay.until_us = esp_timer_get_time() + 2000000; // 2 s
+  s_overlay.kind = 1; // publish last so the render task never sees a half-filled overlay
 }
 
 void display_show_codec(const char *codec, uint32_t sample_rate) {
   if (!s_ready)
     return;
-  s_overlay.kind = 2;
   snprintf(s_overlay.codec, sizeof(s_overlay.codec), "%s",
            (codec && codec[0]) ? codec : "AirPlay");
   s_overlay.codec_rate = sample_rate;
   s_overlay.until_us = esp_timer_get_time() + 3000000; // 3 s
+  s_overlay.kind = 2;
 }
 
 void display_show_wifi(bool connected, const char *ip) {
   if (!s_ready)
     return;
-  s_overlay.kind = 3;
   s_overlay.wifi_ok = connected;
   snprintf(s_overlay.ip, sizeof(s_overlay.ip), "%s",
            (connected && ip) ? ip : "");
   s_overlay.until_us = esp_timer_get_time() + (connected ? 5000000 : 8000000);
+  s_overlay.kind = 3;
 }
 
 // Consistent copy of s_display taken once per frame, so widths measured for a

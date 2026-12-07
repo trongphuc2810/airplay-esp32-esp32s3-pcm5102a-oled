@@ -68,9 +68,13 @@
 #endif
 #define OUT_FRAME_BYTES (2 * OUT_WORD_SIZE)
 
-/* Max output frames after resampling one input frame */
+/* Max output frames after resampling one input frame. The output clock can be
+ * retuned up to 192 kHz, so size for the largest upsample ratio (192k/44.1k)
+ * rather than the boot rate — otherwise a faster source silently drops frames
+ * (each drop is an audible click). */
+#define MAX_RESAMPLE_RATIO ((double)192000.0 / 44100.0)
 #define MAX_RESAMPLE_FRAMES \
-  ((size_t)((FRAME_SAMPLES + 2) * ((double)OUTPUT_RATE / 44100) + 16))
+  ((size_t)((FRAME_SAMPLES + 2) * MAX_RESAMPLE_RATIO + 16))
 
 #if CONFIG_FREERTOS_UNICORE
 #define PLAYBACK_CORE 0
