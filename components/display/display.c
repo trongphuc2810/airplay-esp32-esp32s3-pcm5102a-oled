@@ -121,6 +121,10 @@ static struct {
   int step;    // pixels to advance this frame
   bool active; // true if any line is scrolling
 } s_scroll;
+// Deferred scroll command from event callbacks (0 none, 1 reset, 2 restart),
+// applied by the display task so the callback never touches s_scroll while the
+// renderer is mid-frame.
+static volatile int s_scroll_cmd;
 
 // Advance on elapsed time, not per frame, so a late frame steps further rather
 // than scrolling slower.
@@ -439,6 +443,17 @@ static void display_render(void) {
   snap.state = s_display.state;
   taskEXIT_CRITICAL(&s_display_mux);
 
+  // Apply a scroll command requested by an event callback.
+  int scroll_cmd = s_scroll_cmd;
+  if (scroll_cmd) {
+    s_scroll_cmd = 0;
+    if (scroll_cmd == 1) {
+      scroll_reset();
+    } else {
+      scroll_restart();
+    }
+  }
+
   u8g2_ClearBuffer(&s_u8g2);
   s_scroll.active = false;
   scroll_tick();
@@ -562,6 +577,25 @@ static void on_playback_event(playback_source_t source, playback_event_t event,
   (void)source;
   (void)user_data;
 
+  // Metadata strings are normalised OUTSIDE the critical section: the NFC
+  // table walk is CPU-heavy and must never run with interrupts disabled, or it
+  // delays the I2S DMA ISR and glitches playback (it would coincide with the
+  // scroll reset, which made the two look like one bug).
+  char ntitle[METADATA_STRING_MAX];
+  char nartist[METADATA_STRING_MAX];
+  char nalbum[METADATA_STRING_MAX];
+  if (event == PLAYBACK_EVENT_METADATA && data) {
+    if (data->metadata.title[0]) {
+      vn_nfc(data->metadata.title, ntitle, sizeof(ntitle));
+    }
+    if (data->metadata.artist[0]) {
+      vn_nfc(data->metadata.artist, nartist, sizeof(nartist));
+    }
+    if (data->metadata.album[0]) {
+      vn_nfc(data->metadata.album, nalbum, sizeof(nalbum));
+    }
+  }
+
   taskENTER_CRITICAL(&s_display_mux);
 
   switch (event) {
@@ -574,7 +608,7 @@ static void on_playback_event(playback_source_t source, playback_event_t event,
     s_display.position_secs = 0;
     s_display.sync_time_us = 0;
     s_display.dirty = true;
-    scroll_reset();
+    s_scroll_cmd = 1;
     break;
 
   case PLAYBACK_EVENT_PLAYING:
@@ -601,26 +635,24 @@ static void on_playback_event(playback_source_t source, playback_event_t event,
     s_display.sync_time_us = 0;
     s_display.standby_since_us = esp_timer_get_time();
     s_display.dirty = true;
-    scroll_reset();
+    s_scroll_cmd = 1;
     break;
 
   case PLAYBACK_EVENT_METADATA:
     if (data) {
-      // Detect a real track change so we know when position=0 is legitimate
-      // (start of a new track) vs. a spurious mid-song reset from AirPlay.
-      char ntitle[METADATA_STRING_MAX];
+      // Detect a real track change so a spurious mid-song progress update
+      // neither resets the progress bar nor rewinds the scrolling title.
       bool track_changed = false;
       if (data->metadata.title[0]) {
-        vn_nfc(data->metadata.title, ntitle, sizeof(ntitle));
         track_changed =
             strncmp(s_display.title, ntitle, METADATA_STRING_MAX) != 0;
-        memcpy(s_display.title, ntitle, sizeof(ntitle));
+        memcpy(s_display.title, ntitle, sizeof(s_display.title));
       }
       if (data->metadata.artist[0]) {
-        vn_nfc(data->metadata.artist, s_display.artist, METADATA_STRING_MAX);
+        memcpy(s_display.artist, nartist, sizeof(s_display.artist));
       }
       if (data->metadata.album[0]) {
-        vn_nfc(data->metadata.album, s_display.album, METADATA_STRING_MAX);
+        memcpy(s_display.album, nalbum, sizeof(s_display.album));
       }
       if (data->metadata.duration_secs) {
         s_display.duration_secs = data->metadata.duration_secs;
@@ -634,7 +666,9 @@ static void on_playback_event(playback_source_t source, playback_event_t event,
         s_display.sync_time_us = esp_timer_get_time();
       }
       s_display.dirty = true;
-      scroll_restart();
+      if (track_changed) {
+        s_scroll_cmd = 2; // restart the marquee only on a real track change
+      }
     }
     break;
   }
