@@ -6,6 +6,7 @@
 
 #include "u8g2.h"
 #include "u8g2_esp32_hal.h"
+#include "vn_nfc_table.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -607,23 +608,19 @@ static void on_playback_event(playback_source_t source, playback_event_t event,
     if (data) {
       // Detect a real track change so we know when position=0 is legitimate
       // (start of a new track) vs. a spurious mid-song reset from AirPlay.
-      bool track_changed = data->metadata.title[0] &&
-                           strncmp(s_display.title, data->metadata.title,
-                                   METADATA_STRING_MAX) != 0;
-
-      // Only overwrite text fields when the event actually carries them;
-      // progress-only updates arrive with zeroed strings.
+      char ntitle[METADATA_STRING_MAX];
+      bool track_changed = false;
       if (data->metadata.title[0]) {
-        memcpy(s_display.title, data->metadata.title, METADATA_STRING_MAX);
-        s_display.title[METADATA_STRING_MAX - 1] = '\0';
+        vn_nfc(data->metadata.title, ntitle, sizeof(ntitle));
+        track_changed =
+            strncmp(s_display.title, ntitle, METADATA_STRING_MAX) != 0;
+        memcpy(s_display.title, ntitle, sizeof(ntitle));
       }
       if (data->metadata.artist[0]) {
-        memcpy(s_display.artist, data->metadata.artist, METADATA_STRING_MAX);
-        s_display.artist[METADATA_STRING_MAX - 1] = '\0';
+        vn_nfc(data->metadata.artist, s_display.artist, METADATA_STRING_MAX);
       }
       if (data->metadata.album[0]) {
-        memcpy(s_display.album, data->metadata.album, METADATA_STRING_MAX);
-        s_display.album[METADATA_STRING_MAX - 1] = '\0';
+        vn_nfc(data->metadata.album, s_display.album, METADATA_STRING_MAX);
       }
       if (data->metadata.duration_secs) {
         s_display.duration_secs = data->metadata.duration_secs;
